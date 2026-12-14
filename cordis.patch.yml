@@ -1,0 +1,4 @@
+- insert:
+    - id: dev-hub
+      name: dsh-dev-hub
+      config: {}

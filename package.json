@@ -1,0 +1,69 @@
+{
+  "name": "dsh-dev-hub",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "DSH 插件：内网研发服务聚合面板（研发助手）——YApi 接口文档浏览 + 禅道 Bug 查询，左/右侧栏双入口，设置分区按 YApi / 禅道双标签页配置。",
+  "icon": "./icon.svg",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "yapi",
+    "zentao",
+    "禅道",
+    "api-docs",
+    "bug",
+    "devtools"
+  ],
+  "author": "sad-marmot",
+  "homepage": "https://github.com/sad-marmot/dsh-dev-hub#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sad-marmot/dsh-dev-hub.git"
+  },
+  "bugs": {
+    "url": "https://github.com/sad-marmot/dsh-dev-hub/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "~3.18.5"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "~4.0.5"
+  },
+  "license": "MIT"
+}
