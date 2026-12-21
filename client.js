@@ -94,7 +94,8 @@ window.__ModuleLoader__.load({
 .ys-gsearch-item:hover{background:var(--dsw-alias-bg-layer-2);}
 .ys-gsearch-empty{padding:10px;font-size:12px;color:var(--dsw-alias-label-secondary);text-align:center;}
 .rs-overlay{position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,0.55);display:flex;align-items:center;justify-content:center;}
-.rs-card{background:var(--dsw-alias-bg-layer-1, #2b2b30);color:inherit;border:1px solid var(--dsw-alias-border, rgba(128,128,128,0.3));border-radius:10px;padding:16px 18px;width:980px;height:400px;max-width:92vw;overflow:visible;box-sizing:border-box;box-shadow:0 8px 24px rgba(0,0,0,0.35);}
+.rs-card{background:var(--dsw-alias-bg-layer-1, #2b2b30);color:inherit;border:1px solid var(--dsw-alias-border, rgba(128,128,128,0.3));border-radius:10px;padding:16px 18px;width:980px;height:480px;max-width:92vw;display:flex;flex-direction:column;overflow:hidden;box-sizing:border-box;box-shadow:0 8px 24px rgba(0,0,0,0.35);}
+.rs-body{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column;}
 .rs-title{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600;margin-bottom:12px;}
 .rs-close{all:unset;cursor:pointer;margin-left:auto;font-size:16px;line-height:1;opacity:0.7;}
 .rs-close:hover{opacity:1;}
@@ -102,9 +103,10 @@ window.__ModuleLoader__.load({
 .rs-label{flex:0 0 72px;font-size:13px;opacity:0.75;}
 .rs-input{flex:1;min-width:0;padding:5px 9px;border-radius:6px;border:1px solid var(--dsw-alias-border, rgba(128,128,128,0.35));background:transparent;color:inherit;font-size:13px;outline:none;box-sizing:border-box;}
 .rs-input:focus{border-color:var(--dsw-alias-state-business-primary, #3b82f6);}
-.rs-textarea{flex:1;min-width:0;padding:6px 9px;border-radius:6px;border:1px solid var(--dsw-alias-border, rgba(128,128,128,0.35));background:transparent;color:inherit;font-size:13px;outline:none;font-family:inherit;resize:none;height:84px;box-sizing:border-box;}
+.rs-textarea{flex:1;min-width:0;min-height:0;padding:6px 9px;border-radius:6px;border:1px solid var(--dsw-alias-border, rgba(128,128,128,0.35));background:transparent;color:inherit;font-size:13px;outline:none;font-family:inherit;resize:none;overflow-y:auto;box-sizing:border-box;line-height:1.5;}
+.rs-grow{flex:1 1 auto;min-height:94px;}
 .rs-select{flex:1;min-width:0;padding:5px 6px;border-radius:6px;border:1px solid var(--dsw-alias-border, rgba(128,128,128,0.35));background:transparent;color:inherit;font-size:13px;outline:none;}
-.rs-drop{position:absolute;top:100%;left:0;right:0;z-index:30;margin-top:4px;max-height:220px;overflow-y:auto;background:var(--dsw-alias-bg-overlay, var(--dsw-alias-bg-layer-1, #2b2b30));color:inherit;border:1px solid var(--dsw-alias-border, rgba(128,128,128,0.3));border-radius:8px;box-shadow:0 8px 20px rgba(0,0,0,0.3);}
+.rs-drop{z-index:30;overflow-y:auto;background:var(--dsw-alias-bg-overlay, var(--dsw-alias-bg-layer-1, #2b2b30));color:inherit;border:1px solid var(--dsw-alias-border, rgba(128,128,128,0.3));border-radius:8px;box-shadow:0 8px 20px rgba(0,0,0,0.3);}
 .rs-item{padding:5px 10px;font-size:13px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .rs-item:hover{background:var(--dsw-alias-bg-layer-2, rgba(128,128,128,0.15));}
 .rs-empty{padding:8px 10px;font-size:12px;opacity:0.6;}
@@ -818,11 +820,25 @@ window.__ModuleLoader__.load({
       const [kw, setKw] = useState('');
       const [open, setOpen] = useState(false);
       const boxRef = React.useRef(null);
+      const [dropPos, setDropPos] = useState(null); // { top, left, width } viewport coords
+      /** fixed 定位展开下拉：逃出弹窗滚动容器，不会被裁剪。 */
+      const openDrop = () => {
+        if (boxRef.current) {
+          const r = boxRef.current.getBoundingClientRect();
+          setDropPos({ top: r.bottom + 4, left: r.left, width: r.width });
+        }
+        setOpen(true);
+      };
       useEffect(() => {
         if (!open) return undefined;
         const onDoc = (e) => { if (boxRef.current && !boxRef.current.contains(e.target)) setOpen(false); };
+        const onScroll = () => setOpen(false);
         document.addEventListener('mousedown', onDoc);
-        return () => document.removeEventListener('mousedown', onDoc);
+        document.addEventListener('scroll', onScroll, true);
+        return () => {
+          document.removeEventListener('mousedown', onDoc);
+          document.removeEventListener('scroll', onScroll, true);
+        };
       }, [open]);
       const list = users || [];
       const selected = list.find((u) => u.account === value);
@@ -830,16 +846,25 @@ window.__ModuleLoader__.load({
       const matches = list
         .filter((u) => !q || u.label.toLowerCase().includes(q) || u.account.toLowerCase().includes(q))
         .slice(0, 50);
+      const dropStyle = dropPos
+        ? {
+          position: 'fixed',
+          top: dropPos.top,
+          left: dropPos.left,
+          width: dropPos.width,
+          maxHeight: Math.max(120, Math.min(220, (window.innerHeight || 900) - dropPos.top - 8)),
+        }
+        : { maxHeight: 220 };
       return h('div', { ref: boxRef, style: { position: 'relative', flex: 1, minWidth: 0 } },
         h('input', {
           className: 'rs-input',
           value: open ? kw : (selected ? selected.label : value),
           placeholder: '搜索或选择指派人',
-          onChange: (e) => { setKw(e.target.value); setOpen(true); },
-          onFocus: () => { setKw(''); setOpen(true); },
+          onChange: (e) => { setKw(e.target.value); openDrop(); },
+          onFocus: () => { setKw(''); openDrop(); },
           onKeyDown: (e) => { if (e.key === 'Escape') setOpen(false); },
         }),
-        open ? h('div', { className: 'rs-drop' },
+        open ? h('div', { className: 'rs-drop', style: dropStyle },
           matches.length === 0 ? h('div', { className: 'rs-empty' }, '无匹配用户') : null,
           matches.map((u) => h('div', {
             key: u.account,
@@ -1411,6 +1436,7 @@ window.__ModuleLoader__.load({
               '解决 Bug #' + b.id,
               h('button', { className: 'rs-close', onClick: () => { if (!resolveBusy) setResolveOpen(false); }, 'aria-label': '关闭' }, '×'),
             ),
+            h('div', { className: 'rs-body' },
             resolveErr ? h('div', { className: 'rs-err' }, resolveErr) : null,
             resolveData ? null : h('div', { style: { fontSize: 13, opacity: 0.6, padding: '8px 0' } }, '加载表单数据…'),
             h('div', { className: 'rs-row' },
@@ -1465,8 +1491,8 @@ window.__ModuleLoader__.load({
                   })
                 : h('div', { style: { flex: 1, fontSize: 12, opacity: 0.6 } }, '…'),
             ),
-            h('div', { className: 'rs-row', style: { alignItems: 'flex-start' } },
-              h('label', { className: 'rs-label', style: { paddingTop: 6 } }, '备注'),
+            h('div', { className: 'rs-row rs-grow', style: { alignItems: 'stretch' } },
+              h('label', { className: 'rs-label', style: { alignSelf: 'flex-start', paddingTop: 8 } }, '备注'),
               h('textarea', {
                 className: 'rs-textarea',
                 value: rForm.comment,
@@ -1474,6 +1500,7 @@ window.__ModuleLoader__.load({
                 onChange: (e) => setRForm((f) => ({ ...f, comment: e.target.value })),
               }),
             ),
+            ), // ── rs-body 结束（内容过高时此处滚动）──
             h('div', { className: 'rs-actions' },
               h('button', { className: 'rs-btn', onClick: () => { if (!resolveBusy) setResolveOpen(false); } }, '取消'),
               h('button', { className: 'rs-btn rs-primary', onClick: submitResolve, disabled: resolveBusy }, resolveBusy ? '提交中…' : '解决'),
