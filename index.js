@@ -372,6 +372,25 @@ export function apply(ctx, config) {
     });
   }
 
+  /** Read a raw POST body as Buffer (multipart passthrough for resolve attachments). */
+  function readRawBody(req, limit) {
+    return new Promise((resolve, reject) => {
+      const chunks = [];
+      let size = 0;
+      req.on('data', (chunk) => {
+        size += chunk.length;
+        if (size > limit) {
+          reject(new Error('Body too large'));
+          req.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on('end', () => resolve(Buffer.concat(chunks)));
+      req.on('error', reject);
+    });
+  }
+
   async function handleZentao(req, res) {
     const { pathname } = new URL(req.url, 'http://x');
     // 配置不完整一律拒绝查询（清空配置后即使旧会话未过期也不可再用）。
@@ -567,29 +586,42 @@ export function apply(ctx, config) {
         assignedTo: String((bug.assignedTo && typeof bug.assignedTo === 'object' ? bug.assignedTo.account : bug.assignedTo) || ''),
       });
     }
-    // 提交解决：白名单字段经 Web 会话转发到禅道 bug-resolve-<id>.json（失败时重登重试一次）。
+    // 提交解决：urlencoded 走白名单重建；multipart（附件随表单一次提交）原样透传。
+    // 失败（会话过期）时重登重试一次。
     const rs = /^\/zentao-plugin\/bug\/(\d+)\/resolve$/.exec(pathname);
     if (rs && req.method === 'POST') {
-      const raw = await readFormBody(req);
-      const allowed = ['resolution', 'resolvedBuild', 'resolvedDate', 'assignedTo', 'comment', 'buildName', 'createBuild'];
-      const out = new URLSearchParams();
-      for (const key of allowed) {
-        const v = raw.get(key);
-        if (v !== null && v !== '') out.set(key, v);
-      }
-      if (!out.get('resolution')) {
-        return sendJson(res, 400, { ok: false, error: '请选择解决方案' });
+      const contentType = String(req.headers['content-type'] || '');
+      let forwardBody = null;
+      let forwardCt = null;
+      let timeoutMs = 30000;
+      if (contentType.includes('multipart/form-data')) {
+        forwardBody = await readRawBody(req, 130 * 1024 * 1024);
+        forwardCt = contentType;
+        timeoutMs = 600000;
+      } else {
+        const raw = await readFormBody(req);
+        const allowed = ['resolution', 'resolvedBuild', 'resolvedDate', 'assignedTo', 'comment', 'buildName', 'createBuild'];
+        const out = new URLSearchParams();
+        for (const key of allowed) {
+          const v = raw.get(key);
+          if (v !== null && v !== '') out.set(key, v);
+        }
+        if (!out.get('resolution')) {
+          return sendJson(res, 400, { ok: false, error: '请选择解决方案' });
+        }
+        forwardBody = out.toString();
+        forwardCt = 'application/x-www-form-urlencoded';
       }
       if (!zentaoSessionValid()) await zentaoLogin();
       const post = () => fetch(zentaoBase() + '/bug-resolve-' + rs[1] + '.json?zentaosid=' + sid, {
         method: 'POST',
         headers: {
           Cookie: 'zentaosid=' + sid,
-          'Content-Type': 'application/x-www-form-urlencoded',
+          'Content-Type': forwardCt,
           'X-Requested-With': 'XMLHttpRequest',
         },
-        body: out.toString(),
-        signal: AbortSignal.timeout(30000),
+        body: forwardBody,
+        signal: AbortSignal.timeout(timeoutMs),
       });
       // 禅道成功响应的 content-type 也是 text/html，但 body 是 JSON；只有 body
       // 解析不出 JSON（真实 HTML 错误页/登录页）或重定向状态才视为会话过期。
@@ -609,11 +641,16 @@ export function apply(ctx, config) {
       let result = null;
       let message = null;
       let load = null;
-      if (parsed) {
-        result = String(parsed.result || parsed.status || '');
+      if (parsed && parsed.result === 'success') {
+        ok = true;
+        result = 'success';
         load = parsed.load || parsed.locate || null;
-        if (result === 'success') ok = true;
-        else message = parsed.message || parsed.data || ('禅道返回 ' + (result || '未知结果'));
+      } else if (parsed && parsed.result === 'fail') {
+        result = 'fail';
+        message = parsed.message || parsed.data || '禅道返回 fail';
+      } else if (parsed) {
+        // {status:'success', data:'<视图>'} 信封：$_POST 未被处理（字段缺失/类型不对）。
+        message = '禅道未处理提交（' + String(parsed.status || '未知响应') + '）：请检查表单字段';
       } else {
         message = '禅道返回了非 JSON 响应：' + String(text || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150);
       }

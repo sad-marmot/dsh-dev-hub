@@ -107,6 +107,8 @@ window.__ModuleLoader__.load({
 .rs-grow{flex:1 1 auto;min-height:94px;}
 .rs-select{flex:1;min-width:0;padding:5px 6px;border-radius:6px;border:1px solid var(--dsw-alias-border, rgba(128,128,128,0.35));background:transparent;color:inherit;font-size:13px;outline:none;}
 .rs-drop{z-index:30;overflow-y:auto;background:var(--dsw-alias-bg-overlay, var(--dsw-alias-bg-layer-1, #2b2b30));color:inherit;border:1px solid var(--dsw-alias-border, rgba(128,128,128,0.3));border-radius:8px;box-shadow:0 8px 20px rgba(0,0,0,0.3);}
+.rs-filezone{all:unset;display:flex;flex-direction:column;align-items:center;gap:2px;padding:10px;border:1px dashed var(--dsw-alias-border, rgba(128,128,128,0.4));border-radius:8px;cursor:pointer;font-size:13px;width:100%;box-sizing:border-box;}
+.rs-filezone:hover{border-color:var(--dsw-alias-state-business-primary, #3b82f6);color:var(--dsw-alias-state-business-primary, #3b82f6);}
 .rs-item{padding:5px 10px;font-size:13px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .rs-item:hover{background:var(--dsw-alias-bg-layer-2, rgba(128,128,128,0.15));}
 .rs-empty{padding:8px 10px;font-size:12px;opacity:0.6;}
@@ -1110,6 +1112,7 @@ window.__ModuleLoader__.load({
       const [resolveErr, setResolveErr] = useState('');
       const [resolveBusy, setResolveBusy] = useState(false);
       const [rForm, setRForm] = useState(null); // { resolution, resolvedBuild, resolvedDate, assignedTo, buildName, createBuild, comment }
+      const [resolveFiles, setResolveFiles] = useState([]); // File objects, sent with the resolve POST
       if (loading) return h('div', { style: { padding: '16px 20px', fontSize: 13, opacity: 0.6 } }, '加载详情中…');
       if (error) return h('div', { style: { padding: '16px 20px' } },
         h('button', { type: 'button', onClick: onBack, style: { all: 'unset', cursor: 'pointer', fontSize: 13, opacity: 0.7 } }, '‹ 返回列表'),
@@ -1124,6 +1127,7 @@ window.__ModuleLoader__.load({
       const openResolve = () => {
         setResolveErr('');
         setResolveData(null);
+        setResolveFiles([]);
         setResolveOpen(true);
         const now = new Date();
         const p2 = (n) => String(n).padStart(2, '0');
@@ -1140,6 +1144,20 @@ window.__ModuleLoader__.load({
           .catch((e) => setResolveErr('加载表单数据失败：' + String((e && e.message) || e)));
       };
 
+      /** 添加待上传文件（100MB 单文件上限，与网页端一致）。 */
+      const MAX_FILE_SIZE = 100 * 1024 * 1024;
+      const addFiles = (list) => {
+        const accepted = [];
+        for (const f of Array.from(list || [])) {
+          if (f.size > MAX_FILE_SIZE) {
+            setResolveErr('文件「' + f.name + '」超过 100MB，未添加');
+            continue;
+          }
+          accepted.push(f);
+        }
+        if (accepted.length) setResolveFiles((l) => [...l, ...accepted]);
+      };
+
       /** 提交解决；成功后关闭弹窗并刷新当前 Bug 详情（状态、历史与操作栏同步更新）。 */
       const submitResolve = async () => {
         if (!rForm) return;
@@ -1149,21 +1167,24 @@ window.__ModuleLoader__.load({
         setResolveBusy(true);
         setResolveErr('');
         try {
-          const body = new URLSearchParams({
-            resolution: rForm.resolution,
-            resolvedDate: rForm.resolvedDate.replace('T', ' ') + ':00',
-            assignedTo: rForm.assignedTo,
-            comment: escapeHtml(rForm.comment).replace(/\r?\n/g, '<br />'),
-          });
-          if (rForm.resolution === 'fixed' && rForm.resolvedBuild) body.set('resolvedBuild', rForm.resolvedBuild);
+          // multipart 一次提交：字段 + files[] + labels[]（与禅道网页端 fileSelector 一致）。
+          const fd = new FormData();
+          fd.append('resolution', rForm.resolution);
+          if (rForm.resolution === 'fixed' && rForm.resolvedBuild) fd.append('resolvedBuild', rForm.resolvedBuild);
           if (rForm.createBuild && rForm.buildName.trim()) {
-            body.set('createBuild', '1');
-            body.set('buildName', rForm.buildName.trim());
+            fd.append('createBuild', '1');
+            fd.append('buildName', rForm.buildName.trim());
+          }
+          fd.append('resolvedDate', rForm.resolvedDate.replace('T', ' ') + ':00');
+          fd.append('assignedTo', rForm.assignedTo);
+          fd.append('comment', escapeHtml(rForm.comment).replace(/\r?\n/g, '<br />'));
+          for (const f of resolveFiles) {
+            fd.append('files[]', f, f.name);
+            fd.append('labels[]', f.name);
           }
           const res = await fetch('/zentao-plugin/bug/' + b.id + '/resolve', {
             method: 'POST',
-            headers: { 'content-type': 'application/x-www-form-urlencoded' },
-            body: body.toString(),
+            body: fd,
           });
           const d = await res.json();
           if (d.ok) {
@@ -1490,6 +1511,38 @@ window.__ModuleLoader__.load({
                     onChange: (v) => setRForm((f) => ({ ...f, assignedTo: v })),
                   })
                 : h('div', { style: { flex: 1, fontSize: 12, opacity: 0.6 } }, '…'),
+            ),
+            h('div', { className: 'rs-row', style: { alignItems: 'flex-start' } },
+              h('label', { className: 'rs-label', style: { alignSelf: 'flex-start', paddingTop: 8 } }, '附件'),
+              h('div', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 8 } },
+                h('label', {
+                  className: 'rs-filezone',
+                  onDragOver: (e) => e.preventDefault(),
+                  onDrop: (e) => { e.preventDefault(); addFiles(e.dataTransfer.files); },
+                },
+                  h('input', {
+                    type: 'file',
+                    multiple: true,
+                    style: { display: 'none' },
+                    onChange: (e) => { addFiles(e.target.files); e.target.value = ''; },
+                  }),
+                  h('span', { style: { fontWeight: 600 } }, '选择文件'),
+                  h('span', { style: { fontSize: 12, opacity: 0.6 } }, '可点击添加或拖拽上传，单个不超过 100MB'),
+                ),
+                resolveFiles.length > 0 ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+                  resolveFiles.map((f, idx) => h('div', { key: idx, style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 } },
+                    h('span', null, '📄'),
+                    h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 } }, f.name),
+                    h('span', { style: { opacity: 0.55, flex: '0 0 auto' } }, humanSize(f.size)),
+                    h('button', {
+                      type: 'button',
+                      className: 'rs-close',
+                      title: '移除',
+                      onClick: () => setResolveFiles((l) => l.filter((_, i) => i !== idx)),
+                    }, '×'),
+                  )),
+                ) : null,
+              ),
             ),
             h('div', { className: 'rs-row rs-grow', style: { alignItems: 'stretch' } },
               h('label', { className: 'rs-label', style: { alignSelf: 'flex-start', paddingTop: 8 } }, '备注'),
