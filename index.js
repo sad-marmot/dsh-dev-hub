@@ -391,6 +391,43 @@ export function apply(ctx, config) {
     });
   }
 
+  /** Normalize a ZenTao modal POST response (.json): {result} branch vs view envelope vs non-JSON. */
+  function parseActionResponse(text) {
+    let parsed = null;
+    try { parsed = JSON.parse(text); } catch { parsed = null; }
+    if (parsed && parsed.result === 'success') return { ok: true, result: 'success', message: null, load: parsed.load || parsed.locate || null };
+    if (parsed && parsed.result === 'fail') return { ok: false, result: 'fail', message: parsed.message || parsed.data || '禅道返回 fail', load: null };
+    if (parsed) return { ok: false, result: null, message: '禅道未处理提交（' + String(parsed.status || '未知响应') + '）：请检查表单字段', load: null };
+    return { ok: false, result: null, message: '禅道返回了非 JSON 响应：' + String(text || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150), load: null };
+  }
+
+  /** Forward a POST body to a ZenTao modal endpoint with the web session;
+   *  re-login and retry once when the reply is not JSON (expired session). */
+  async function relayModalPost(zentaoPath, body, contentType, timeoutMs) {
+    if (!zentaoSessionValid()) await zentaoLogin();
+    const post = () => fetch(zentaoBase() + zentaoPath + (zentaoPath.includes('?') ? '&' : '?') + 'zentaosid=' + sid, {
+      method: 'POST',
+      headers: {
+        Cookie: 'zentaosid=' + sid,
+        'Content-Type': contentType,
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+      body,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    let upstream = await post();
+    let text = await upstream.text();
+    let probe = null;
+    try { probe = JSON.parse(text); } catch { probe = null; }
+    if (!probe || (upstream.status >= 300 && upstream.status < 400)) {
+      sid = null;
+      await zentaoLogin();
+      upstream = await post();
+      text = await upstream.text();
+    }
+    return parseActionResponse(text);
+  }
+
   async function handleZentao(req, res) {
     const { pathname } = new URL(req.url, 'http://x');
     // 配置不完整一律拒绝查询（清空配置后即使旧会话未过期也不可再用）。
@@ -612,49 +649,46 @@ export function apply(ctx, config) {
         forwardBody = out.toString();
         forwardCt = 'application/x-www-form-urlencoded';
       }
-      if (!zentaoSessionValid()) await zentaoLogin();
-      const post = () => fetch(zentaoBase() + '/bug-resolve-' + rs[1] + '.json?zentaosid=' + sid, {
-        method: 'POST',
-        headers: {
-          Cookie: 'zentaosid=' + sid,
-          'Content-Type': forwardCt,
-          'X-Requested-With': 'XMLHttpRequest',
-        },
-        body: forwardBody,
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      // 禅道成功响应的 content-type 也是 text/html，但 body 是 JSON；只有 body
-      // 解析不出 JSON（真实 HTML 错误页/登录页）或重定向状态才视为会话过期。
-      let upstream = await post();
-      let text = await upstream.text();
-      let parsed = null;
-      try { parsed = JSON.parse(text); } catch { parsed = null; }
-      const expired = !parsed || (upstream.status >= 300 && upstream.status < 400);
-      if (expired) {
-        sid = null;
-        await zentaoLogin();
-        upstream = await post();
-        text = await upstream.text();
-        try { parsed = JSON.parse(text); } catch { parsed = null; }
-      }
-      let ok = false;
-      let result = null;
-      let message = null;
-      let load = null;
-      if (parsed && parsed.result === 'success') {
-        ok = true;
-        result = 'success';
-        load = parsed.load || parsed.locate || null;
-      } else if (parsed && parsed.result === 'fail') {
-        result = 'fail';
-        message = parsed.message || parsed.data || '禅道返回 fail';
-      } else if (parsed) {
-        // {status:'success', data:'<视图>'} 信封：$_POST 未被处理（字段缺失/类型不对）。
-        message = '禅道未处理提交（' + String(parsed.status || '未知响应') + '）：请检查表单字段';
+      return sendJson(res, 200, await relayModalPost('/bug-resolve-' + rs[1] + '.json', forwardBody, forwardCt, timeoutMs));
+    }
+    // 指派表单数据：指派人下拉（users，与解决表单同构）。
+    const af = /^\/zentao-plugin\/bug\/(\d+)\/assign-form$/.exec(pathname);
+    if (af && req.method === 'GET') {
+      const data = await zenGet('/bug-assignTo-' + af[1] + '.json');
+      const userMap = data.users && typeof data.users === 'object' ? data.users : {};
+      const users = Object.entries(userMap)
+        .map(([acc, label]) => ({ account: acc, label: String(label).replace(/^[A-Z]:/, '') }))
+        .filter((u) => u.account);
+      const bug = data.bug || {};
+      return sendJson(res, 200, { ok: true, users, openedBy: String(bug.openedBy || '') });
+    }
+    // 提交指派：multipart（mailto[] 多选）原样透传；urlencoded 走白名单重建。
+    const as = /^\/zentao-plugin\/bug\/(\d+)\/assign$/.exec(pathname);
+    if (as && req.method === 'POST') {
+      const contentType = String(req.headers['content-type'] || '');
+      let forwardBody = null;
+      let forwardCt = null;
+      const timeoutMs = 30000;
+      if (contentType.includes('multipart/form-data')) {
+        forwardBody = await readRawBody(req, 8 * 1024 * 1024);
+        forwardCt = contentType;
       } else {
-        message = '禅道返回了非 JSON 响应：' + String(text || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150);
+        const raw = await readFormBody(req);
+        const out = new URLSearchParams();
+        const at = raw.get('assignedTo');
+        if (!at) {
+          return sendJson(res, 400, { ok: false, error: '请选择指派给' });
+        }
+        out.set('assignedTo', at);
+        for (const v of raw.getAll('mailto[]')) {
+          if (v) out.append('mailto[]', v);
+        }
+        const cm = raw.get('comment');
+        if (cm) out.set('comment', cm);
+        forwardBody = out.toString();
+        forwardCt = 'application/x-www-form-urlencoded';
       }
-      return sendJson(res, ok ? 200 : 502, { ok, result, message, load });
+      return sendJson(res, 200, await relayModalPost('/bug-assignTo-' + as[1] + '.json', forwardBody, forwardCt, timeoutMs));
     }
     const m = /^\/zentao-plugin\/bug\/(\d+)$/.exec(pathname);
     if (m) {

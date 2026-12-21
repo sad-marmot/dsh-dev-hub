@@ -30,6 +30,7 @@ DeepSeek Harness (DSH) 插件：**内网研发服务聚合面板**。把两件�
 - **详情页**：字段信息、重现步骤（含内网截图）、附件列表（图片/视频浮层预览，视频可拖动进度条，其他类型一键下载）、历史记录与评论时间线。
 - **解决 Bug**（1.1.0+）：详情页底部操作栏「✓ 解决」按钮（仅激活状态的 Bug 显示），弹窗表单与禅道网页端一致——解决方案、解决版本（含「创建」新版本）、解决日期、指派给（全站用户可搜索，默认创建人）、备注；提交成功后自动刷新当前详情页。
 - **解决时上传附件**（1.2.0+）：解决弹窗支持附件（点击多选 / 拖拽上传，单文件 ≤100MB），与表单一次性 multipart 提交到禅道，成功后附件直接挂载到 Bug。
+- **重新指派**（1.3.0+）：详情页底部操作栏「指派」按钮（非关闭状态显示），弹窗含指派给（默认当前处理人）、抄送给（全站用户多选，全选/清空）、备注；提交成功后自动刷新当前详情页。
 - **导入对话**（右侧栏内打开时）：一键把 Bug 标题、重现步骤、评论（含截图）写入当前对话输入框。
 - 会话与凭据绑定：换账号、改密码或清空配置后立即强制重新登录，不会串用上一个用户的会话；列表结果缓存 30 秒（按凭据区分）。
 
@@ -124,6 +125,8 @@ https://github.com/sad-marmot/dsh-dev-hub.git
 | `GET /zentao-plugin/bug/<id>` | Bug 详情 + 历史记录/评论 |
 | `GET /zentao-plugin/bug/<id>/resolve-form` | 解决表单数据（解决版本 builds + 全站用户 users + 默认指派人） |
 | `POST /zentao-plugin/bug/<id>/resolve` | 提交解决（白名单字段经会话转发到禅道 `bug-resolve-<id>.json`，失败自动重登重试一次） |
+| `GET /zentao-plugin/bug/<id>/assign-form` | 指派表单数据（全站用户 users） |
+| `POST /zentao-plugin/bug/<id>/assign` | 提交指派（`mailto[]` 多选抄送；multipart / urlencoded 双支持） |
 | `GET /zentao-plugin/file/<file-*>` | 步骤/评论图片代理（5 分钟缓存） |
 | `GET /zentao-plugin/attach/<id>` | 附件代理（支持 Range，磁盘缓存，视频可拖动） |
 

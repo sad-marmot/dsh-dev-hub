@@ -109,6 +109,7 @@ window.__ModuleLoader__.load({
 .rs-drop{z-index:30;overflow-y:auto;background:var(--dsw-alias-bg-overlay, var(--dsw-alias-bg-layer-1, #2b2b30));color:inherit;border:1px solid var(--dsw-alias-border, rgba(128,128,128,0.3));border-radius:8px;box-shadow:0 8px 20px rgba(0,0,0,0.3);}
 .rs-filezone{all:unset;display:flex;flex-direction:column;align-items:center;gap:2px;padding:10px;border:1px dashed var(--dsw-alias-border, rgba(128,128,128,0.4));border-radius:8px;cursor:pointer;font-size:13px;width:100%;box-sizing:border-box;}
 .rs-filezone:hover{border-color:var(--dsw-alias-state-business-primary, #3b82f6);color:var(--dsw-alias-state-business-primary, #3b82f6);}
+.rs-chip{display:inline-flex;align-items:center;gap:4px;padding:1px 8px;border-radius:999px;font-size:12px;border:1px solid var(--dsw-alias-border, rgba(128,128,128,0.35));}
 .rs-item{padding:5px 10px;font-size:13px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .rs-item:hover{background:var(--dsw-alias-bg-layer-2, rgba(128,128,128,0.15));}
 .rs-empty{padding:8px 10px;font-size:12px;opacity:0.6;}
@@ -877,6 +878,76 @@ window.__ModuleLoader__.load({
       );
     }
 
+    /** Multi-select account picker for 抄送给 (checkbox list, fixed-position dropdown). */
+    function MultiUserPicker({ users, values, onChange }) {
+      const [kw, setKw] = useState('');
+      const [open, setOpen] = useState(false);
+      const [dropPos, setDropPos] = useState(null);
+      const boxRef = React.useRef(null);
+      const openDrop = () => {
+        if (boxRef.current) {
+          const r = boxRef.current.getBoundingClientRect();
+          setDropPos({ top: r.bottom + 4, left: r.left, width: r.width });
+        }
+        setOpen(true);
+      };
+      useEffect(() => {
+        if (!open) return undefined;
+        const onDoc = (e) => { if (boxRef.current && !boxRef.current.contains(e.target)) setOpen(false); };
+        const onScroll = () => setOpen(false);
+        document.addEventListener('mousedown', onDoc);
+        document.addEventListener('scroll', onScroll, true);
+        return () => {
+          document.removeEventListener('mousedown', onDoc);
+          document.removeEventListener('scroll', onScroll, true);
+        };
+      }, [open]);
+      const list = users || [];
+      const selected = list.filter((u) => values.includes(u.account));
+      const q = kw.trim().toLowerCase();
+      const matched = list.filter((u) => !q || u.label.toLowerCase().includes(q) || u.account.toLowerCase().includes(q));
+      const shown = matched.slice(0, 50);
+      const toggle = (acc) => onChange(values.includes(acc) ? values.filter((a) => a !== acc) : [...values, acc]);
+      const dropStyle = dropPos
+        ? {
+          position: 'fixed',
+          top: dropPos.top,
+          left: dropPos.left,
+          width: dropPos.width,
+          maxHeight: Math.max(120, Math.min(240, (window.innerHeight || 900) - dropPos.top - 8)),
+        }
+        : { maxHeight: 240 };
+      const linkStyle = { all: 'unset', cursor: 'pointer', fontSize: 12, color: 'var(--dsw-alias-link, #3b82f6)' };
+      return h('div', { ref: boxRef, style: { flex: 1, minWidth: 0 } },
+        selected.length > 0 ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 4 } },
+          selected.map((u) => h('span', { key: u.account, className: 'rs-chip' },
+            u.label,
+            h('button', { type: 'button', className: 'rs-close', title: '移除', style: { fontSize: 11 }, onClick: () => toggle(u.account) }, '×'),
+          )),
+        ) : null,
+        h('input', {
+          className: 'rs-input',
+          value: open ? kw : selected.map((u) => u.label).join('、'),
+          placeholder: '搜索或选择抄送人（可多选）',
+          onChange: (e) => { setKw(e.target.value); openDrop(); },
+          onFocus: () => { setKw(''); openDrop(); },
+          onKeyDown: (e) => { if (e.key === 'Escape') setOpen(false); },
+        }),
+        open ? h('div', { className: 'rs-drop', style: dropStyle },
+          shown.map((u) => h('div', {
+            key: u.account,
+            className: 'rs-item',
+            onClick: () => toggle(u.account),
+          }, (values.includes(u.account) ? '☑ ' : '☐ ') + u.label + '（' + u.account + '）')),
+          matched.length > 50 ? h('div', { className: 'rs-empty' }, '还有 ' + (matched.length - 50) + ' 个未显示，可尝试搜索') : null,
+          matched.length > 0 ? h('div', { style: { display: 'flex', gap: 12, padding: '5px 10px', borderTop: '1px solid var(--dsw-alias-border, rgba(128,128,128,0.25))' } },
+            h('button', { type: 'button', style: linkStyle, onClick: () => onChange([...new Set([...values, ...matched.map((u) => u.account)])]) }, '全选'),
+            h('button', { type: 'button', style: linkStyle, onClick: () => onChange([]) }, '清空'),
+          ) : null,
+        ) : null,
+      );
+    }
+
     /** Bug list view (paged) and detail view. */
     function ZenTaoPanel(props) {
       // 右侧栏 session 作用域 slot 会注入会话输入工具包（左侧主面板为 root 作用域，无此值）。
@@ -1113,6 +1184,11 @@ window.__ModuleLoader__.load({
       const [resolveBusy, setResolveBusy] = useState(false);
       const [rForm, setRForm] = useState(null); // { resolution, resolvedBuild, resolvedDate, assignedTo, buildName, createBuild, comment }
       const [resolveFiles, setResolveFiles] = useState([]); // File objects, sent with the resolve POST
+      const [assignOpen, setAssignOpen] = useState(false);
+      const [assignData, setAssignData] = useState(null); // { users, openedBy }
+      const [assignErr, setAssignErr] = useState('');
+      const [assignBusy, setAssignBusy] = useState(false);
+      const [aForm, setAForm] = useState(null); // { assignedTo, mailto: [], comment }
       if (loading) return h('div', { style: { padding: '16px 20px', fontSize: 13, opacity: 0.6 } }, '加载详情中…');
       if (error) return h('div', { style: { padding: '16px 20px' } },
         h('button', { type: 'button', onClick: onBack, style: { all: 'unset', cursor: 'pointer', fontSize: 13, opacity: 0.7 } }, '‹ 返回列表'),
@@ -1200,6 +1276,53 @@ window.__ModuleLoader__.load({
           setResolveErr('解决失败：' + String((e && e.message) || e));
         } finally {
           setResolveBusy(false);
+        }
+      };
+
+      /** 打开指派弹窗：默认指派给当前处理人；拉取全站用户列表。 */
+      const openAssign = () => {
+        setAssignErr('');
+        setAssignData(null);
+        setAssignOpen(true);
+        const current = b.assignedTo && b.assignedTo !== 'closed' ? b.assignedTo : '';
+        setAForm({ assignedTo: current, mailto: [], comment: '' });
+        fetch('/zentao-plugin/bug/' + b.id + '/assign-form')
+          .then((r) => r.json())
+          .then((d) => {
+            if (!d.ok) throw new Error(d.error || 'HTTP');
+            setAssignData(d);
+            setAForm((f) => (f ? { ...f, assignedTo: f.assignedTo || d.openedBy || '' } : f));
+          })
+          .catch((e) => setAssignErr('加载表单数据失败：' + String((e && e.message) || e)));
+      };
+
+      /** 提交指派；成功后关闭弹窗并刷新当前 Bug 详情。 */
+      const submitAssign = async () => {
+        if (!aForm) return;
+        if (!aForm.assignedTo) { setAssignErr('请选择指派给'); return; }
+        setAssignBusy(true);
+        setAssignErr('');
+        try {
+          const fd = new FormData();
+          fd.append('assignedTo', aForm.assignedTo);
+          for (const m of aForm.mailto) fd.append('mailto[]', m);
+          const cm = aForm.comment.trim();
+          if (cm) fd.append('comment', escapeHtml(cm).replace(/\r?\n/g, '<br />'));
+          const res = await fetch('/zentao-plugin/bug/' + b.id + '/assign', { method: 'POST', body: fd });
+          const d = await res.json();
+          if (d.ok) {
+            setAssignOpen(false);
+            if (onRefresh) onRefresh();
+          } else {
+            const msg = d.message && typeof d.message === 'object'
+              ? Object.entries(d.message).map(([k, v]) => k + ': ' + (Array.isArray(v) ? v.join(';') : String(v))).join('；')
+              : String(d.message || d.error || ('HTTP ' + res.status));
+            setAssignErr('指派失败：' + msg);
+          }
+        } catch (e) {
+          setAssignErr('指派失败：' + String((e && e.message) || e));
+        } finally {
+          setAssignBusy(false);
         }
       };
 
@@ -1390,6 +1513,16 @@ window.__ModuleLoader__.load({
             },
           }, imported === 'all' ? '已导入' : '导入到对话') : null,
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
+          b.status !== 'closed' ? h('button', {
+            type: 'button',
+            onClick: openAssign,
+            title: '重新指派该 Bug（可抄送他人）',
+            style: {
+              all: 'unset', cursor: 'pointer', fontSize: 13, padding: '6px 14px',
+              borderRadius: 8, border: '1px solid var(--dsw-alias-border, rgba(128,128,128,0.35))',
+              color: 'inherit',
+            },
+          }, '指派') : null,
           b.status === 'active' ? h('button', {
             type: 'button',
             onClick: openResolve,
@@ -1557,6 +1690,54 @@ window.__ModuleLoader__.load({
             h('div', { className: 'rs-actions' },
               h('button', { className: 'rs-btn', onClick: () => { if (!resolveBusy) setResolveOpen(false); } }, '取消'),
               h('button', { className: 'rs-btn rs-primary', onClick: submitResolve, disabled: resolveBusy }, resolveBusy ? '提交中…' : '解决'),
+            ),
+          ),
+        ) : null,
+        // ── 指派弹窗（与禅道网页端指派表单一致）──
+        assignOpen && aForm ? h('div', {
+          className: 'rs-overlay',
+          onClick: (e) => { if (e.target === e.currentTarget && !assignBusy) setAssignOpen(false); },
+        },
+          h('div', { className: 'rs-card', role: 'dialog', 'aria-modal': true, 'aria-label': '指派Bug', style: { width: 720, height: 'auto', maxHeight: '80vh', overflowY: 'auto' } },
+            h('div', { className: 'rs-title' },
+              '指派 Bug #' + b.id,
+              h('button', { className: 'rs-close', onClick: () => { if (!assignBusy) setAssignOpen(false); }, 'aria-label': '关闭' }, '×'),
+            ),
+            assignErr ? h('div', { className: 'rs-err' }, assignErr) : null,
+            assignData ? null : h('div', { style: { fontSize: 13, opacity: 0.6, padding: '8px 0' } }, '加载表单数据…'),
+            h('div', { className: 'rs-row' },
+              h('label', { className: 'rs-label' }, '指派给'),
+              assignData
+                ? h(UserPicker, {
+                    users: assignData.users,
+                    value: aForm.assignedTo,
+                    onChange: (v) => setAForm((f) => ({ ...f, assignedTo: v })),
+                  })
+                : h('div', { style: { flex: 1, fontSize: 12, opacity: 0.6 } }, '…'),
+            ),
+            h('div', { className: 'rs-row', style: { alignItems: 'flex-start' } },
+              h('label', { className: 'rs-label', style: { paddingTop: 8 } }, '抄送给'),
+              assignData
+                ? h(MultiUserPicker, {
+                    users: assignData.users,
+                    values: aForm.mailto,
+                    onChange: (v) => setAForm((f) => ({ ...f, mailto: v })),
+                  })
+                : h('div', { style: { flex: 1, fontSize: 12, opacity: 0.6 } }, '…'),
+            ),
+            h('div', { className: 'rs-row', style: { alignItems: 'flex-start' } },
+              h('label', { className: 'rs-label', style: { paddingTop: 8 } }, '备注'),
+              h('textarea', {
+                className: 'rs-textarea',
+                style: { height: 84 },
+                value: aForm.comment,
+                placeholder: '可为空；支持换行',
+                onChange: (e) => setAForm((f) => ({ ...f, comment: e.target.value })),
+              }),
+            ),
+            h('div', { className: 'rs-actions' },
+              h('button', { className: 'rs-btn', onClick: () => { if (!assignBusy) setAssignOpen(false); } }, '取消'),
+              h('button', { className: 'rs-btn rs-primary', onClick: submitAssign, disabled: assignBusy }, assignBusy ? '提交中…' : '指派'),
             ),
           ),
         ) : null,
