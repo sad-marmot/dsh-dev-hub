@@ -359,6 +359,19 @@ export function apply(ctx, config) {
 
   let bugsCache = { at: 0, payload: null };
 
+  /** Read a urlencoded POST body (resolve form fields). */
+  function readFormBody(req) {
+    return new Promise((resolve, reject) => {
+      let raw = '';
+      req.on('data', (chunk) => {
+        raw += chunk;
+        if (raw.length > 2 * 1024 * 1024) reject(new Error('Body too large'));
+      });
+      req.on('end', () => resolve(new URLSearchParams(raw)));
+      req.on('error', reject);
+    });
+  }
+
   async function handleZentao(req, res) {
     const { pathname } = new URL(req.url, 'http://x');
     // 配置不完整一律拒绝查询（清空配置后即使旧会话未过期也不可再用）。
@@ -532,6 +545,79 @@ export function apply(ctx, config) {
       nodeStream.on('error', () => { res.destroy(); });
       nodeStream.pipe(res);
       return;
+    }
+    // 解决表单数据：解决版本下拉（builds）与指派人下拉（users）+ 默认指派人（创建人）。
+    const rf = /^\/zentao-plugin\/bug\/(\d+)\/resolve-form$/.exec(pathname);
+    if (rf && req.method === 'GET') {
+      const data = await zenGet('/bug-resolve-' + rf[1] + '.json');
+      const buildMap = data.builds && typeof data.builds === 'object' ? data.builds : {};
+      const builds = Object.values(buildMap)
+        .map((b2) => ({ value: String((b2 && b2.value) ?? ''), text: String((b2 && b2.text) ?? '') }))
+        .filter((b2) => b2.value);
+      const userMap = data.users && typeof data.users === 'object' ? data.users : {};
+      const users = Object.entries(userMap)
+        .map(([account, label]) => ({ account, label: String(label).replace(/^[A-Z]:/, '') }))
+        .filter((u) => u.account);
+      const bug = data.bug || {};
+      return sendJson(res, 200, {
+        ok: true,
+        builds,
+        users,
+        openedBy: String(bug.openedBy || ''),
+        assignedTo: String((bug.assignedTo && typeof bug.assignedTo === 'object' ? bug.assignedTo.account : bug.assignedTo) || ''),
+      });
+    }
+    // 提交解决：白名单字段经 Web 会话转发到禅道 bug-resolve-<id>.json（失败时重登重试一次）。
+    const rs = /^\/zentao-plugin\/bug\/(\d+)\/resolve$/.exec(pathname);
+    if (rs && req.method === 'POST') {
+      const raw = await readFormBody(req);
+      const allowed = ['resolution', 'resolvedBuild', 'resolvedDate', 'assignedTo', 'comment', 'buildName', 'createBuild'];
+      const out = new URLSearchParams();
+      for (const key of allowed) {
+        const v = raw.get(key);
+        if (v !== null && v !== '') out.set(key, v);
+      }
+      if (!out.get('resolution')) {
+        return sendJson(res, 400, { ok: false, error: '请选择解决方案' });
+      }
+      if (!zentaoSessionValid()) await zentaoLogin();
+      const post = () => fetch(zentaoBase() + '/bug-resolve-' + rs[1] + '.json?zentaosid=' + sid, {
+        method: 'POST',
+        headers: {
+          Cookie: 'zentaosid=' + sid,
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: out.toString(),
+        signal: AbortSignal.timeout(30000),
+      });
+      // 禅道成功响应的 content-type 也是 text/html，但 body 是 JSON；只有 body
+      // 解析不出 JSON（真实 HTML 错误页/登录页）或重定向状态才视为会话过期。
+      let upstream = await post();
+      let text = await upstream.text();
+      let parsed = null;
+      try { parsed = JSON.parse(text); } catch { parsed = null; }
+      const expired = !parsed || (upstream.status >= 300 && upstream.status < 400);
+      if (expired) {
+        sid = null;
+        await zentaoLogin();
+        upstream = await post();
+        text = await upstream.text();
+        try { parsed = JSON.parse(text); } catch { parsed = null; }
+      }
+      let ok = false;
+      let result = null;
+      let message = null;
+      let load = null;
+      if (parsed) {
+        result = String(parsed.result || parsed.status || '');
+        load = parsed.load || parsed.locate || null;
+        if (result === 'success') ok = true;
+        else message = parsed.message || parsed.data || ('禅道返回 ' + (result || '未知结果'));
+      } else {
+        message = '禅道返回了非 JSON 响应：' + String(text || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150);
+      }
+      return sendJson(res, ok ? 200 : 502, { ok, result, message, load });
     }
     const m = /^\/zentao-plugin\/bug\/(\d+)$/.exec(pathname);
     if (m) {

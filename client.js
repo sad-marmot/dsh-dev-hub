@@ -93,6 +93,26 @@ window.__ModuleLoader__.load({
 .ys-gsearch-item{padding:5px 10px;cursor:pointer;font-size:12px;color:var(--dsw-alias-label-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .ys-gsearch-item:hover{background:var(--dsw-alias-bg-layer-2);}
 .ys-gsearch-empty{padding:10px;font-size:12px;color:var(--dsw-alias-label-secondary);text-align:center;}
+.rs-overlay{position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,0.55);display:flex;align-items:center;justify-content:center;}
+.rs-card{background:var(--dsw-alias-button-elevated-fill, #2b2b30);color:inherit;border:1px solid var(--dsw-alias-border, rgba(128,128,128,0.3));border-radius:10px;padding:16px 18px;width:480px;max-width:92vw;max-height:88vh;overflow-y:auto;box-sizing:border-box;box-shadow:0 8px 24px rgba(0,0,0,0.35);}
+.rs-title{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600;margin-bottom:12px;}
+.rs-close{all:unset;cursor:pointer;margin-left:auto;font-size:16px;line-height:1;opacity:0.7;}
+.rs-close:hover{opacity:1;}
+.rs-row{display:flex;align-items:center;gap:10px;margin-bottom:10px;}
+.rs-label{flex:0 0 72px;font-size:13px;opacity:0.75;}
+.rs-input{flex:1;min-width:0;padding:5px 9px;border-radius:6px;border:1px solid var(--dsw-alias-border, rgba(128,128,128,0.35));background:transparent;color:inherit;font-size:13px;outline:none;box-sizing:border-box;}
+.rs-input:focus{border-color:var(--dsw-alias-state-business-primary, #3b82f6);}
+.rs-textarea{flex:1;min-width:0;padding:6px 9px;border-radius:6px;border:1px solid var(--dsw-alias-border, rgba(128,128,128,0.35));background:transparent;color:inherit;font-size:13px;outline:none;font-family:inherit;resize:vertical;min-height:72px;box-sizing:border-box;}
+.rs-select{flex:1;min-width:0;padding:5px 6px;border-radius:6px;border:1px solid var(--dsw-alias-border, rgba(128,128,128,0.35));background:transparent;color:inherit;font-size:13px;outline:none;}
+.rs-drop{position:absolute;top:100%;left:0;right:0;z-index:30;margin-top:4px;max-height:220px;overflow-y:auto;background:var(--dsw-alias-bg-overlay, var(--dsw-alias-bg-layer-1, #2b2b30));color:inherit;border:1px solid var(--dsw-alias-border, rgba(128,128,128,0.3));border-radius:8px;box-shadow:0 8px 20px rgba(0,0,0,0.3);}
+.rs-item{padding:5px 10px;font-size:13px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.rs-item:hover{background:var(--dsw-alias-bg-layer-2, rgba(128,128,128,0.15));}
+.rs-empty{padding:8px 10px;font-size:12px;opacity:0.6;}
+.rs-err{color:#e05666;font-size:12px;margin-bottom:10px;}
+.rs-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:4px;}
+.rs-btn{all:unset;cursor:pointer;font-size:13px;padding:6px 16px;border-radius:8px;border:1px solid var(--dsw-alias-border, rgba(128,128,128,0.35));}
+.rs-primary{background:var(--dsw-alias-state-business-primary, #3b82f6);border-color:var(--dsw-alias-state-business-primary, #3b82f6);color:#fff;}
+.rs-check{display:flex;align-items:center;gap:6px;font-size:12px;opacity:0.85;flex:0 0 auto;}
 .ys-cats{flex:1;min-height:0;overflow:auto;padding-bottom:8px;}
 .ys-cat{padding:4px 10px;color:var(--dsw-alias-label-secondary);font-size:11px;font-weight:600;display:flex;align-items:center;gap:5px;}
 .ys-cat-toggle{cursor:pointer;user-select:none;}
@@ -778,6 +798,58 @@ window.__ModuleLoader__.load({
       return h(ZenTaoGlyph, { size });
     }
 
+    /** 解决方案枚举（与禅道网页端一致；duplicate「重复Bug」需要重复Bug选择器，v1 暂不提供）。 */
+    const RESOLUTIONS = [
+      { value: 'fixed', label: '已解决' },
+      { value: 'bydesign', label: '设计如此' },
+      { value: 'external', label: '外部原因' },
+      { value: 'notreproducible', label: '无法重现' },
+      { value: 'postponed', label: '延期处理' },
+      { value: 'willnotfix', label: '不予解决' },
+    ];
+
+    /** HTML escape for the resolve comment (ZenTao stores comments as HTML). */
+    function escapeHtml(s) {
+      return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    /** Searchable account picker for the resolve form (server sends the full user list). */
+    function UserPicker({ users, value, onChange }) {
+      const [kw, setKw] = useState('');
+      const [open, setOpen] = useState(false);
+      const boxRef = React.useRef(null);
+      useEffect(() => {
+        if (!open) return undefined;
+        const onDoc = (e) => { if (boxRef.current && !boxRef.current.contains(e.target)) setOpen(false); };
+        document.addEventListener('mousedown', onDoc);
+        return () => document.removeEventListener('mousedown', onDoc);
+      }, [open]);
+      const list = users || [];
+      const selected = list.find((u) => u.account === value);
+      const q = kw.trim().toLowerCase();
+      const matches = list
+        .filter((u) => !q || u.label.toLowerCase().includes(q) || u.account.toLowerCase().includes(q))
+        .slice(0, 50);
+      return h('div', { ref: boxRef, style: { position: 'relative', flex: 1, minWidth: 0 } },
+        h('input', {
+          className: 'rs-input',
+          value: open ? kw : (selected ? selected.label : value),
+          placeholder: '搜索或选择指派人',
+          onChange: (e) => { setKw(e.target.value); setOpen(true); },
+          onFocus: () => { setKw(''); setOpen(true); },
+          onKeyDown: (e) => { if (e.key === 'Escape') setOpen(false); },
+        }),
+        open ? h('div', { className: 'rs-drop' },
+          matches.length === 0 ? h('div', { className: 'rs-empty' }, '无匹配用户') : null,
+          matches.map((u) => h('div', {
+            key: u.account,
+            className: 'rs-item',
+            onClick: () => { onChange(u.account); setOpen(false); setKw(''); },
+          }, u.label + '（' + u.account + '）')),
+        ) : null,
+      );
+    }
+
     /** Bug list view (paged) and detail view. */
     function ZenTaoPanel(props) {
       // 右侧栏 session 作用域 slot 会注入会话输入工具包（左侧主面板为 root 作用域，无此值）。
@@ -1008,6 +1080,11 @@ window.__ModuleLoader__.load({
       // Hook 必须在早退分支之前调用（React Hook 规则）。
       const [preview, setPreview] = useState(null);
       const [imported, setImported] = useState(null);
+      const [resolveOpen, setResolveOpen] = useState(false);
+      const [resolveData, setResolveData] = useState(null); // { builds, users, openedBy }
+      const [resolveErr, setResolveErr] = useState('');
+      const [resolveBusy, setResolveBusy] = useState(false);
+      const [rForm, setRForm] = useState(null); // { resolution, resolvedBuild, resolvedDate, assignedTo, buildName, createBuild, comment }
       if (loading) return h('div', { style: { padding: '16px 20px', fontSize: 13, opacity: 0.6 } }, '加载详情中…');
       if (error) return h('div', { style: { padding: '16px 20px' } },
         h('button', { type: 'button', onClick: onBack, style: { all: 'unset', cursor: 'pointer', fontSize: 13, opacity: 0.7 } }, '‹ 返回列表'),
@@ -1017,6 +1094,68 @@ window.__ModuleLoader__.load({
       const b = detail.bug;
       const st = STATUS[b.status] || { label: b.status, color: '#6b7280' };
       const sev = SEVERITY[b.severity] || SEVERITY[4];
+
+      /** 打开解决弹窗：默认解决日期=现在、指派给=创建人；拉取解决版本与用户列表。 */
+      const openResolve = () => {
+        setResolveErr('');
+        setResolveData(null);
+        setResolveOpen(true);
+        const now = new Date();
+        const p2 = (n) => String(n).padStart(2, '0');
+        const dateStr = now.getFullYear() + '-' + p2(now.getMonth() + 1) + '-' + p2(now.getDate())
+          + 'T' + p2(now.getHours()) + ':' + p2(now.getMinutes());
+        setRForm({ resolution: 'fixed', resolvedBuild: '', resolvedDate: dateStr, assignedTo: b.openedBy || '', buildName: '', createBuild: false, comment: '' });
+        fetch('/zentao-plugin/bug/' + b.id + '/resolve-form')
+          .then((r) => r.json())
+          .then((d) => {
+            if (!d.ok) throw new Error(d.error || 'HTTP ' + res);
+            setResolveData(d);
+            setRForm((f) => (f ? { ...f, resolvedBuild: (d.builds && d.builds[0] && d.builds[0].value) || '', assignedTo: f.assignedTo || d.openedBy || '' } : f));
+          })
+          .catch((e) => setResolveErr('加载表单数据失败：' + String((e && e.message) || e)));
+      };
+
+      /** 提交解决；成功后关闭弹窗并刷新当前 Bug 详情（状态、历史与操作栏同步更新）。 */
+      const submitResolve = async () => {
+        if (!rForm) return;
+        if (!rForm.resolution) { setResolveErr('请选择解决方案'); return; }
+        if (rForm.resolution === 'fixed' && !rForm.resolvedBuild && !rForm.createBuild) { setResolveErr('请选择解决版本'); return; }
+        if (rForm.createBuild && !rForm.buildName.trim()) { setResolveErr('请填写新版本名称'); return; }
+        setResolveBusy(true);
+        setResolveErr('');
+        try {
+          const body = new URLSearchParams({
+            resolution: rForm.resolution,
+            resolvedDate: rForm.resolvedDate.replace('T', ' ') + ':00',
+            assignedTo: rForm.assignedTo,
+            comment: escapeHtml(rForm.comment).replace(/\r?\n/g, '<br />'),
+          });
+          if (rForm.resolution === 'fixed' && rForm.resolvedBuild) body.set('resolvedBuild', rForm.resolvedBuild);
+          if (rForm.createBuild && rForm.buildName.trim()) {
+            body.set('createBuild', '1');
+            body.set('buildName', rForm.buildName.trim());
+          }
+          const res = await fetch('/zentao-plugin/bug/' + b.id + '/resolve', {
+            method: 'POST',
+            headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            body: body.toString(),
+          });
+          const d = await res.json();
+          if (d.ok) {
+            setResolveOpen(false);
+            if (onRefresh) onRefresh();
+          } else {
+            const msg = d.message && typeof d.message === 'object'
+              ? Object.entries(d.message).map(([k, v]) => k + ': ' + (Array.isArray(v) ? v.join(';') : String(v))).join('；')
+              : String(d.message || d.error || ('HTTP ' + res.status));
+            setResolveErr('解决失败：' + msg);
+          }
+        } catch (e) {
+          setResolveErr('解决失败：' + String((e && e.message) || e));
+        } finally {
+          setResolveBusy(false);
+        }
+      };
 
       const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'];
       const VIDEO_EXTS = ['mp4', 'm4v', 'mov', 'webm'];
@@ -1205,6 +1344,16 @@ window.__ModuleLoader__.load({
             },
           }, imported === 'all' ? '已导入' : '导入到对话') : null,
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
+          b.status === 'active' ? h('button', {
+            type: 'button',
+            onClick: openResolve,
+            title: '解决该 Bug（填写解决方案并指派回退）',
+            style: {
+              all: 'unset', cursor: 'pointer', fontSize: 13, padding: '6px 14px',
+              borderRadius: 8, border: '1px solid var(--dsw-alias-border, rgba(128,128,128,0.35))',
+              color: '#16a34a',
+            },
+          }, '✓ 解决') : null,
           h('button', {
             type: 'button',
             onClick: () => onRefresh && onRefresh(),
@@ -1250,6 +1399,85 @@ window.__ModuleLoader__.load({
                   src: preview.url, alt: preview.title,
                   style: { maxWidth: '92vw', maxHeight: '78vh', borderRadius: 8, display: 'block' },
                 }),
+          ),
+        ) : null,
+        // ── 解决弹窗（与禅道网页端解决表单一致）──
+        resolveOpen && rForm ? h('div', {
+          className: 'rs-overlay',
+          onClick: (e) => { if (e.target === e.currentTarget && !resolveBusy) setResolveOpen(false); },
+        },
+          h('div', { className: 'rs-card', role: 'dialog', 'aria-modal': true, 'aria-label': '解决Bug' },
+            h('div', { className: 'rs-title' },
+              '解决 Bug #' + b.id,
+              h('button', { className: 'rs-close', onClick: () => { if (!resolveBusy) setResolveOpen(false); }, 'aria-label': '关闭' }, '×'),
+            ),
+            resolveErr ? h('div', { className: 'rs-err' }, resolveErr) : null,
+            resolveData ? null : h('div', { style: { fontSize: 13, opacity: 0.6, padding: '8px 0' } }, '加载表单数据…'),
+            h('div', { className: 'rs-row' },
+              h('label', { className: 'rs-label' }, '解决方案'),
+              h('select', {
+                className: 'rs-select',
+                value: rForm.resolution,
+                onChange: (e) => setRForm((f) => ({ ...f, resolution: e.target.value })),
+              }, RESOLUTIONS.map((r2) => h('option', { key: r2.value, value: r2.value }, r2.label))),
+            ),
+            rForm.resolution === 'fixed' ? h('div', { className: 'rs-row' },
+              h('label', { className: 'rs-label' }, '解决版本'),
+              h('select', {
+                className: 'rs-select',
+                value: rForm.resolvedBuild,
+                onChange: (e) => setRForm((f) => ({ ...f, resolvedBuild: e.target.value })),
+              }, (resolveData ? resolveData.builds : []).map((b2) => h('option', { key: b2.value, value: b2.value }, b2.text))),
+              h('label', { className: 'rs-check' },
+                h('input', {
+                  type: 'checkbox',
+                  checked: rForm.createBuild,
+                  onChange: (e) => setRForm((f) => ({ ...f, createBuild: e.target.checked })),
+                }),
+                '创建',
+              ),
+            ) : null,
+            rForm.resolution === 'fixed' && rForm.createBuild ? h('div', { className: 'rs-row' },
+              h('label', { className: 'rs-label' }, '版本名称'),
+              h('input', {
+                className: 'rs-input',
+                value: rForm.buildName,
+                placeholder: '新版本名称',
+                onChange: (e) => setRForm((f) => ({ ...f, buildName: e.target.value })),
+              }),
+            ) : null,
+            h('div', { className: 'rs-row' },
+              h('label', { className: 'rs-label' }, '解决日期'),
+              h('input', {
+                className: 'rs-input',
+                type: 'datetime-local',
+                value: rForm.resolvedDate,
+                onChange: (e) => setRForm((f) => ({ ...f, resolvedDate: e.target.value })),
+              }),
+            ),
+            h('div', { className: 'rs-row' },
+              h('label', { className: 'rs-label' }, '指派给'),
+              resolveData
+                ? h(UserPicker, {
+                    users: resolveData.users,
+                    value: rForm.assignedTo,
+                    onChange: (v) => setRForm((f) => ({ ...f, assignedTo: v })),
+                  })
+                : h('div', { style: { flex: 1, fontSize: 12, opacity: 0.6 } }, '…'),
+            ),
+            h('div', { className: 'rs-row', style: { alignItems: 'flex-start' } },
+              h('label', { className: 'rs-label', style: { paddingTop: 6 } }, '备注'),
+              h('textarea', {
+                className: 'rs-textarea',
+                value: rForm.comment,
+                placeholder: '可为空；支持换行',
+                onChange: (e) => setRForm((f) => ({ ...f, comment: e.target.value })),
+              }),
+            ),
+            h('div', { className: 'rs-actions' },
+              h('button', { className: 'rs-btn', onClick: () => { if (!resolveBusy) setResolveOpen(false); } }, '取消'),
+              h('button', { className: 'rs-btn rs-primary', onClick: submitResolve, disabled: resolveBusy }, resolveBusy ? '提交中…' : '解决'),
+            ),
           ),
         ) : null,
       );
