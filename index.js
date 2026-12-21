@@ -428,6 +428,16 @@ export function apply(ctx, config) {
     return parseActionResponse(text);
   }
 
+  /** Read a POST body as forwardable {body, ct, timeoutMs}; multipart passes through raw. */
+  async function readForwardBody(req, rawLimit) {
+    const contentType = String(req.headers['content-type'] || '');
+    if (contentType.includes('multipart/form-data')) {
+      return { body: await readRawBody(req, rawLimit), ct: contentType, timeoutMs: 600000 };
+    }
+    const params = await readFormBody(req);
+    return { body: params.toString(), ct: 'application/x-www-form-urlencoded', timeoutMs: 30000 };
+  }
+
   async function handleZentao(req, res) {
     const { pathname } = new URL(req.url, 'http://x');
     // 配置不完整一律拒绝查询（清空配置后即使旧会话未过期也不可再用）。
@@ -689,6 +699,32 @@ export function apply(ctx, config) {
         forwardCt = 'application/x-www-form-urlencoded';
       }
       return sendJson(res, 200, await relayModalPost('/bug-assignTo-' + as[1] + '.json', forwardBody, forwardCt, timeoutMs));
+    }
+    // 激活表单数据：指派人下拉 + 影响版本下拉（该接口 builds 为 {id: 名称} 平面映射）。
+    const avf = /^\/zentao-plugin\/bug\/(\d+)\/activate-form$/.exec(pathname);
+    if (avf && req.method === 'GET') {
+      const data = await zenGet('/bug-activate-' + avf[1] + '.json');
+      const userMap = data.users && typeof data.users === 'object' ? data.users : {};
+      const users = Object.entries(userMap)
+        .map(([acc, label]) => ({ account: acc, label: String(label).replace(/^[A-Z]:/, '') }))
+        .filter((u) => u.account);
+      const buildMap = data.builds && typeof data.builds === 'object' ? data.builds : {};
+      const builds = Object.entries(buildMap)
+        .map(([k, v]) => ({ value: String(k), text: String(v) }))
+        .filter((b2) => b2.value);
+      const bug = data.bug || {};
+      return sendJson(res, 200, { ok: true, users, builds, openedBy: String(bug.openedBy || '') });
+    }
+    // 提交关闭（仅备注）与激活（指派给 + 影响版本 + 备注 + 附件），透传规则同上。
+    const cs = /^\/zentao-plugin\/bug\/(\d+)\/close$/.exec(pathname);
+    if (cs && req.method === 'POST') {
+      const fwd = await readForwardBody(req, 8 * 1024 * 1024);
+      return sendJson(res, 200, await relayModalPost('/bug-close-' + cs[1] + '.json', fwd.body, fwd.ct, fwd.timeoutMs));
+    }
+    const av = /^\/zentao-plugin\/bug\/(\d+)\/activate$/.exec(pathname);
+    if (av && req.method === 'POST') {
+      const fwd = await readForwardBody(req, 130 * 1024 * 1024);
+      return sendJson(res, 200, await relayModalPost('/bug-activate-' + av[1] + '.json', fwd.body, fwd.ct, fwd.timeoutMs));
     }
     const m = /^\/zentao-plugin\/bug\/(\d+)$/.exec(pathname);
     if (m) {

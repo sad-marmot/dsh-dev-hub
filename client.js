@@ -818,6 +818,16 @@ window.__ModuleLoader__.load({
       return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     }
 
+    const humanSize = (n) => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : n >= 1024 ? (n / 1024).toFixed(0) + ' KB' : n + ' B';
+
+    /** Extract a display message from a plugin route error payload. */
+    function routeErrMsg(d, res) {
+      if (d && d.message && typeof d.message === 'object') {
+        return Object.entries(d.message).map(([k, v]) => k + ': ' + (Array.isArray(v) ? v.join(';') : String(v))).join('；');
+      }
+      return String((d && d.message) || (d && d.error) || ('HTTP ' + (res ? res.status : '')));
+    }
+
     /** Searchable account picker for the resolve form (server sends the full user list). */
     function UserPicker({ users, value, onChange }) {
       const [kw, setKw] = useState('');
@@ -944,6 +954,39 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', style: linkStyle, onClick: () => onChange([...new Set([...values, ...matched.map((u) => u.account)])]) }, '全选'),
             h('button', { type: 'button', style: linkStyle, onClick: () => onChange([]) }, '清空'),
           ) : null,
+        ) : null,
+      );
+    }
+
+    /** Attachment pick zone + selected file list (shared by resolve & activate modals). */
+    function AttachmentPicker({ files, onAdd, onRemove }) {
+      return h('div', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 8 } },
+        h('label', {
+          className: 'rs-filezone',
+          onDragOver: (e) => e.preventDefault(),
+          onDrop: (e) => { e.preventDefault(); onAdd(e.dataTransfer.files); },
+        },
+          h('input', {
+            type: 'file',
+            multiple: true,
+            style: { display: 'none' },
+            onChange: (e) => { onAdd(e.target.files); e.target.value = ''; },
+          }),
+          h('span', { style: { fontWeight: 600 } }, '选择文件'),
+          h('span', { style: { fontSize: 12, opacity: 0.6 } }, '可点击添加或拖拽上传，单个不超过 100MB'),
+        ),
+        files.length > 0 ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+          files.map((f, idx) => h('div', { key: idx, style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 } },
+            h('span', null, '📄'),
+            h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 } }, f.name),
+            h('span', { style: { opacity: 0.55, flex: '0 0 auto' } }, humanSize(f.size)),
+            h('button', {
+              type: 'button',
+              className: 'rs-close',
+              title: '移除',
+              onClick: () => onRemove(idx),
+            }, '×'),
+          )),
         ) : null,
       );
     }
@@ -1189,6 +1232,16 @@ window.__ModuleLoader__.load({
       const [assignErr, setAssignErr] = useState('');
       const [assignBusy, setAssignBusy] = useState(false);
       const [aForm, setAForm] = useState(null); // { assignedTo, mailto: [], comment }
+      const [closeOpen, setCloseOpen] = useState(false);
+      const [closeErr, setCloseErr] = useState('');
+      const [closeBusy, setCloseBusy] = useState(false);
+      const [closeForm, setCloseForm] = useState(null); // { comment }
+      const [actOpen, setActOpen] = useState(false);
+      const [actData, setActData] = useState(null); // { users, builds, openedBy }
+      const [actErr, setActErr] = useState('');
+      const [actBusy, setActBusy] = useState(false);
+      const [actForm, setActForm] = useState(null); // { assignedTo, openedBuild, comment }
+      const [actFiles, setActFiles] = useState([]);
       if (loading) return h('div', { style: { padding: '16px 20px', fontSize: 13, opacity: 0.6 } }, '加载详情中…');
       if (error) return h('div', { style: { padding: '16px 20px' } },
         h('button', { type: 'button', onClick: onBack, style: { all: 'unset', cursor: 'pointer', fontSize: 13, opacity: 0.7 } }, '‹ 返回列表'),
@@ -1326,15 +1379,117 @@ window.__ModuleLoader__.load({
         }
       };
 
+      /** 打开关闭弹窗（仅备注）。 */
+      const openClose = () => {
+        setCloseErr('');
+        setCloseOpen(true);
+        setCloseForm({ comment: '' });
+      };
+
+      /** 提交关闭；成功后关闭弹窗并刷新当前 Bug 详情。 */
+      const submitClose = async () => {
+        if (!closeForm) return;
+        setCloseBusy(true);
+        setCloseErr('');
+        try {
+          const fd = new FormData();
+          const cm = closeForm.comment.trim();
+          if (cm) fd.append('comment', escapeHtml(cm).replace(/\r?\n/g, '<br />'));
+          const res = await fetch('/zentao-plugin/bug/' + b.id + '/close', { method: 'POST', body: fd });
+          const d = await res.json();
+          if (d.ok) {
+            setCloseOpen(false);
+            if (onRefresh) onRefresh();
+          } else {
+            setCloseErr('关闭失败：' + routeErrMsg(d, res));
+          }
+        } catch (e) {
+          setCloseErr('关闭失败：' + String((e && e.message) || e));
+        } finally {
+          setCloseBusy(false);
+        }
+      };
+
+      /** 打开激活弹窗：默认指派给创建人、影响版本取第一项；拉取用户与版本列表。 */
+      const openActivate = () => {
+        setActErr('');
+        setActData(null);
+        setActFiles([]);
+        setActOpen(true);
+        setActForm({ assignedTo: b.openedBy && b.openedBy !== 'closed' ? b.openedBy : '', openedBuild: '', comment: '' });
+        fetch('/zentao-plugin/bug/' + b.id + '/activate-form')
+          .then((r) => r.json())
+          .then((d) => {
+            if (!d.ok) throw new Error(d.error || 'HTTP');
+            setActData(d);
+            setActForm((f) => (f ? {
+              ...f,
+              assignedTo: f.assignedTo || d.openedBy || '',
+              openedBuild: f.openedBuild || (d.builds && d.builds[0] && d.builds[0].value) || '',
+            } : f));
+          })
+          .catch((e) => setActErr('加载表单数据失败：' + String((e && e.message) || e)));
+      };
+
+      const addActFiles = (list) => {
+        const accepted = [];
+        for (const f of Array.from(list || [])) {
+          if (f.size > MAX_FILE_SIZE) {
+            setActErr('文件「' + f.name + '」超过 100MB，未添加');
+            continue;
+          }
+          accepted.push(f);
+        }
+        if (accepted.length) setActFiles((l) => [...l, ...accepted]);
+      };
+
+      /** 提交激活；成功后关闭弹窗并刷新当前 Bug 详情。 */
+      const submitActivate = async () => {
+        if (!actForm) return;
+        if (!actForm.assignedTo) { setActErr('请选择指派给'); return; }
+        if (!actForm.openedBuild) { setActErr('请选择影响版本'); return; }
+        setActBusy(true);
+        setActErr('');
+        try {
+          const fd = new FormData();
+          fd.append('assignedTo', actForm.assignedTo);
+          fd.append('openedBuild', actForm.openedBuild);
+          const cm = actForm.comment.trim();
+          if (cm) fd.append('comment', escapeHtml(cm).replace(/\r?\n/g, '<br />'));
+          for (const f of actFiles) {
+            fd.append('files[]', f, f.name);
+            fd.append('labels[]', f.name);
+          }
+          const res = await fetch('/zentao-plugin/bug/' + b.id + '/activate', { method: 'POST', body: fd });
+          const d = await res.json();
+          if (d.ok) {
+            setActOpen(false);
+            if (onRefresh) onRefresh();
+          } else {
+            setActErr('激活失败：' + routeErrMsg(d, res));
+          }
+        } catch (e) {
+          setActErr('激活失败：' + String((e && e.message) || e));
+        } finally {
+          setActBusy(false);
+        }
+      };
+
       const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'];
       const VIDEO_EXTS = ['mp4', 'm4v', 'mov', 'webm'];
-      const humanSize = (n) => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : n >= 1024 ? (n / 1024).toFixed(0) + ' KB' : n + ' B';
       const kindOf = (ext) => IMAGE_EXTS.includes(ext) ? 'image' : VIDEO_EXTS.includes(ext) ? 'video' : 'file';
 
       const field = (label, value) => h('div', { style: { display: 'flex', gap: 8, fontSize: 13, lineHeight: 1.7 } },
         h('span', { style: { opacity: 0.55, flex: '0 0 84px' } }, label),
         h('span', { style: { minWidth: 0, wordBreak: 'break-word' } }, value || '—'),
       );
+
+      /** 底部操作栏按钮统一样式（各按钮仅覆写颜色）。固定行高：✓/emoji 等
+       *  回退字体字形的度量更高，会把行盒撑高导致按钮高矮不一。 */
+      const barBtnStyle = {
+        all: 'unset', cursor: 'pointer', fontSize: 13, lineHeight: '17px', padding: '6px 14px',
+        borderRadius: 8, border: '1px solid var(--dsw-alias-border, rgba(128,128,128,0.35))',
+      };
 
       return h('div', { style: { height: '100%', display: 'flex', flexDirection: 'column', padding: '16px 20px', boxSizing: 'border-box' } },
         h('button', { type: 'button', onClick: onBack, style: { all: 'unset', cursor: 'pointer', fontSize: 13, opacity: 0.7, marginBottom: 10, display: 'block', flex: '0 0 auto' } }, '‹ 返回列表'),
@@ -1506,8 +1661,7 @@ window.__ModuleLoader__.load({
             disabled: imported === 'all',
             title: '将标题、重现步骤和评论内容覆盖写入当前对话输入框（含图片）',
             style: {
-              all: 'unset', cursor: 'pointer', fontSize: 13, padding: '6px 14px',
-              borderRadius: 8, border: '1px solid var(--dsw-alias-border, rgba(128,128,128,0.35))',
+              ...barBtnStyle,
               color: 'var(--dsw-alias-link, #3b82f6)',
               opacity: imported === 'all' ? 0.6 : 1,
             },
@@ -1517,41 +1671,37 @@ window.__ModuleLoader__.load({
             type: 'button',
             onClick: openAssign,
             title: '重新指派该 Bug（可抄送他人）',
-            style: {
-              all: 'unset', cursor: 'pointer', fontSize: 13, padding: '6px 14px',
-              borderRadius: 8, border: '1px solid var(--dsw-alias-border, rgba(128,128,128,0.35))',
-              color: 'inherit',
-            },
+            style: { ...barBtnStyle, color: 'inherit' },
           }, '指派') : null,
           b.status === 'active' ? h('button', {
             type: 'button',
             onClick: openResolve,
             title: '解决该 Bug（填写解决方案并指派回退）',
-            style: {
-              all: 'unset', cursor: 'pointer', fontSize: 13, padding: '6px 14px',
-              borderRadius: 8, border: '1px solid var(--dsw-alias-border, rgba(128,128,128,0.35))',
-              color: '#16a34a',
-            },
+            style: { ...barBtnStyle, color: '#16a34a' },
           }, '✓ 解决') : null,
+          b.status === 'resolved' ? h('button', {
+            type: 'button',
+            onClick: openClose,
+            title: '关闭该 Bug',
+            style: { ...barBtnStyle, color: '#fff' },
+          }, '关闭') : null,
+          (b.status === 'resolved' || b.status === 'closed') ? h('button', {
+            type: 'button',
+            onClick: openActivate,
+            title: '激活该 Bug（重新指派处理）',
+            style: { ...barBtnStyle, color: '#d97706' },
+          }, '激活') : null,
           h('button', {
             type: 'button',
             onClick: () => onRefresh && onRefresh(),
             title: '重新获取 Bug 详情（附件、历史与评论）',
-            style: {
-              all: 'unset', cursor: 'pointer', fontSize: 13, padding: '6px 14px',
-              borderRadius: 8, border: '1px solid var(--dsw-alias-border, rgba(128,128,128,0.35))',
-              color: 'inherit',
-            },
+            style: { ...barBtnStyle, color: 'inherit' },
           }, '刷新'),
           h('button', {
             type: 'button',
             onClick: () => window.open(b.webUrl, '_blank'),
             title: '在系统默认浏览器中打开该 Bug',
-            style: {
-              all: 'unset', cursor: 'pointer', fontSize: 13, padding: '6px 14px',
-              borderRadius: 8, border: '1px solid var(--dsw-alias-border, rgba(128,128,128,0.35))',
-              color: 'var(--dsw-alias-link, #3b82f6)',
-            },
+            style: { ...barBtnStyle, color: 'var(--dsw-alias-link, #3b82f6)' },
           }, '🌐 在浏览器打开'),
           ),
         ),
@@ -1583,7 +1733,6 @@ window.__ModuleLoader__.load({
         // ── 解决弹窗（与禅道网页端解决表单一致）──
         resolveOpen && rForm ? h('div', {
           className: 'rs-overlay',
-          onClick: (e) => { if (e.target === e.currentTarget && !resolveBusy) setResolveOpen(false); },
         },
           h('div', { className: 'rs-card', role: 'dialog', 'aria-modal': true, 'aria-label': '解决Bug' },
             h('div', { className: 'rs-title' },
@@ -1647,35 +1796,11 @@ window.__ModuleLoader__.load({
             ),
             h('div', { className: 'rs-row', style: { alignItems: 'flex-start' } },
               h('label', { className: 'rs-label', style: { alignSelf: 'flex-start', paddingTop: 8 } }, '附件'),
-              h('div', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 8 } },
-                h('label', {
-                  className: 'rs-filezone',
-                  onDragOver: (e) => e.preventDefault(),
-                  onDrop: (e) => { e.preventDefault(); addFiles(e.dataTransfer.files); },
-                },
-                  h('input', {
-                    type: 'file',
-                    multiple: true,
-                    style: { display: 'none' },
-                    onChange: (e) => { addFiles(e.target.files); e.target.value = ''; },
-                  }),
-                  h('span', { style: { fontWeight: 600 } }, '选择文件'),
-                  h('span', { style: { fontSize: 12, opacity: 0.6 } }, '可点击添加或拖拽上传，单个不超过 100MB'),
-                ),
-                resolveFiles.length > 0 ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
-                  resolveFiles.map((f, idx) => h('div', { key: idx, style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 } },
-                    h('span', null, '📄'),
-                    h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 } }, f.name),
-                    h('span', { style: { opacity: 0.55, flex: '0 0 auto' } }, humanSize(f.size)),
-                    h('button', {
-                      type: 'button',
-                      className: 'rs-close',
-                      title: '移除',
-                      onClick: () => setResolveFiles((l) => l.filter((_, i) => i !== idx)),
-                    }, '×'),
-                  )),
-                ) : null,
-              ),
+              h(AttachmentPicker, {
+                files: resolveFiles,
+                onAdd: addFiles,
+                onRemove: (idx) => setResolveFiles((l) => l.filter((_, i) => i !== idx)),
+              }),
             ),
             h('div', { className: 'rs-row rs-grow', style: { alignItems: 'stretch' } },
               h('label', { className: 'rs-label', style: { alignSelf: 'flex-start', paddingTop: 8 } }, '备注'),
@@ -1696,7 +1821,6 @@ window.__ModuleLoader__.load({
         // ── 指派弹窗（与禅道网页端指派表单一致）──
         assignOpen && aForm ? h('div', {
           className: 'rs-overlay',
-          onClick: (e) => { if (e.target === e.currentTarget && !assignBusy) setAssignOpen(false); },
         },
           h('div', { className: 'rs-card', role: 'dialog', 'aria-modal': true, 'aria-label': '指派Bug', style: { width: 720, height: 'auto', maxHeight: '80vh', overflowY: 'auto' } },
             h('div', { className: 'rs-title' },
@@ -1738,6 +1862,85 @@ window.__ModuleLoader__.load({
             h('div', { className: 'rs-actions' },
               h('button', { className: 'rs-btn', onClick: () => { if (!assignBusy) setAssignOpen(false); } }, '取消'),
               h('button', { className: 'rs-btn rs-primary', onClick: submitAssign, disabled: assignBusy }, assignBusy ? '提交中…' : '指派'),
+            ),
+          ),
+        ) : null,
+        // ── 关闭弹窗（与禅道网页端一致：仅备注）──
+        closeOpen && closeForm ? h('div', {
+          className: 'rs-overlay',
+        },
+          h('div', { className: 'rs-card', role: 'dialog', 'aria-modal': true, 'aria-label': '关闭Bug', style: { width: 720, height: 'auto', maxHeight: '80vh', overflowY: 'auto' } },
+            h('div', { className: 'rs-title' },
+              '关闭 Bug #' + b.id,
+              h('button', { className: 'rs-close', onClick: () => { if (!closeBusy) setCloseOpen(false); }, 'aria-label': '关闭' }, '×'),
+            ),
+            closeErr ? h('div', { className: 'rs-err' }, closeErr) : null,
+            h('div', { className: 'rs-row', style: { alignItems: 'flex-start' } },
+              h('label', { className: 'rs-label', style: { paddingTop: 8 } }, '备注'),
+              h('textarea', {
+                className: 'rs-textarea',
+                style: { height: 84 },
+                value: closeForm.comment,
+                placeholder: '可为空；支持换行',
+                onChange: (e) => setCloseForm((f) => ({ ...f, comment: e.target.value })),
+              }),
+            ),
+            h('div', { className: 'rs-actions' },
+              h('button', { className: 'rs-btn', onClick: () => { if (!closeBusy) setCloseOpen(false); } }, '取消'),
+              h('button', { className: 'rs-btn rs-primary', onClick: submitClose, disabled: closeBusy }, closeBusy ? '提交中…' : '关闭'),
+            ),
+          ),
+        ) : null,
+        // ── 激活弹窗（与禅道网页端一致：指派给 + 影响版本 + 备注 + 附件）──
+        actOpen && actForm ? h('div', {
+          className: 'rs-overlay',
+        },
+          h('div', { className: 'rs-card', role: 'dialog', 'aria-modal': true, 'aria-label': '激活Bug', style: { width: 720, height: 'auto', maxHeight: '80vh', overflowY: 'auto' } },
+            h('div', { className: 'rs-title' },
+              '激活 Bug #' + b.id,
+              h('button', { className: 'rs-close', onClick: () => { if (!actBusy) setActOpen(false); }, 'aria-label': '关闭' }, '×'),
+            ),
+            actErr ? h('div', { className: 'rs-err' }, actErr) : null,
+            actData ? null : h('div', { style: { fontSize: 13, opacity: 0.6, padding: '8px 0' } }, '加载表单数据…'),
+            h('div', { className: 'rs-row' },
+              h('label', { className: 'rs-label' }, '指派给'),
+              actData
+                ? h(UserPicker, {
+                    users: actData.users,
+                    value: actForm.assignedTo,
+                    onChange: (v) => setActForm((f) => ({ ...f, assignedTo: v })),
+                  })
+                : h('div', { style: { flex: 1, fontSize: 12, opacity: 0.6 } }, '…'),
+            ),
+            h('div', { className: 'rs-row' },
+              h('label', { className: 'rs-label' }, h('span', { style: { color: '#e05666' } }, '* '), '影响版本'),
+              h('select', {
+                className: 'rs-select',
+                value: actForm.openedBuild,
+                onChange: (e) => setActForm((f) => ({ ...f, openedBuild: e.target.value })),
+              }, (actData ? actData.builds : []).map((b2) => h('option', { key: b2.value, value: b2.value }, b2.text))),
+            ),
+            h('div', { className: 'rs-row', style: { alignItems: 'flex-start' } },
+              h('label', { className: 'rs-label', style: { paddingTop: 8 } }, '备注'),
+              h('textarea', {
+                className: 'rs-textarea',
+                style: { height: 84 },
+                value: actForm.comment,
+                placeholder: '可为空；支持换行',
+                onChange: (e) => setActForm((f) => ({ ...f, comment: e.target.value })),
+              }),
+            ),
+            h('div', { className: 'rs-row', style: { alignItems: 'flex-start' } },
+              h('label', { className: 'rs-label', style: { alignSelf: 'flex-start', paddingTop: 8 } }, '附件'),
+              h(AttachmentPicker, {
+                files: actFiles,
+                onAdd: addActFiles,
+                onRemove: (idx) => setActFiles((l) => l.filter((_, i) => i !== idx)),
+              }),
+            ),
+            h('div', { className: 'rs-actions' },
+              h('button', { className: 'rs-btn', onClick: () => { if (!actBusy) setActOpen(false); } }, '取消'),
+              h('button', { className: 'rs-btn rs-primary', onClick: submitActivate, disabled: actBusy }, actBusy ? '提交中…' : '激活'),
             ),
           ),
         ) : null,
