@@ -1057,7 +1057,7 @@ window.__ModuleLoader__.load({
       }, []);
 
       if (view === 'detail') {
-        return h(DetailView, { detail, loading: detailLoading, error, onBack: () => setView('list'), onRefresh: () => openDetail(detailId, true), inputActions, attachmentIds });
+        return h(DetailView, { detail, loading: detailLoading, error, onBack: () => { setView('list'); loadList(true); }, onRefresh: () => openDetail(detailId, true), inputActions, attachmentIds });
       }
       return h(ListView, { list, error, page, setPage, pageSize, setPageSize, openDetail, onRefresh: () => loadList(true) });
     }
@@ -1393,8 +1393,10 @@ window.__ModuleLoader__.load({
         setCloseErr('');
         try {
           const fd = new FormData();
+          // comment 必须始终携带（空串也要传）：禅道 close 控件以 if($_POST) 判定提交，
+          // 空表单体会让 $_POST 为空而走重新渲染分支，导致“未处理提交”错误。
           const cm = closeForm.comment.trim();
-          if (cm) fd.append('comment', escapeHtml(cm).replace(/\r?\n/g, '<br />'));
+          fd.append('comment', cm ? escapeHtml(cm).replace(/\r?\n/g, '<br />') : '');
           const res = await fetch('/zentao-plugin/bug/' + b.id + '/close', { method: 'POST', body: fd });
           const d = await res.json();
           if (d.ok) {
